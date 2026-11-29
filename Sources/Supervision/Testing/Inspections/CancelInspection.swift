@@ -6,34 +6,15 @@
 //
 
 import Foundation
-import IssueReporting
 
-public final class CancelInspection<Action, Environment>: _Inspection {
-    enum Event {
-        case cancellationStarted(canceler: AnyHashableSendable, cancellee: AnyHashableSendable)
-    }
+public final class CancelInspection<Action, Environment>: ManagedInspection {
+    public let work: Work<Action, Environment>
+    public let scope = InspectionScope.cancel
+    public let id = AnyHashableSendable(value: UUID())
+    weak var worker: TestWorker<Action, Environment>?
 
-    public typealias Action = Action
-    public typealias Environment = Environment
-
-    public let work: InspectedWork
-    public var scope: InspectionScope { .cancel }
-    public let id: AnyHashableSendable
-
-    let sendEvent: (Event) -> Void
-
-    init(work: InspectedWork, sendEvent: @escaping (Event) -> Void) {
+    init(work: Work<Action, Environment>, worker: TestWorker<Action, Environment>) {
         self.work = work
-        self.id = AnyHashableSendable(value: UUID())
-        self.sendEvent = sendEvent
-    }
-
-    func startCancellation() {
-        guard case .cancel(let cancelID) = work.operation else {
-            reportIssue("wrong operation")
-            return
-        }
-
-        sendEvent(.cancellationStarted(canceler: id, cancellee: cancelID))
+        self.worker = worker
     }
 }

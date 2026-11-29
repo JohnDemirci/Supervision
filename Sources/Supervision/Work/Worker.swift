@@ -53,6 +53,8 @@ actor Worker<Action: Sendable, Environment: Sendable>: Sendable {
         case .cancel(let id):
             cancel(taskID: id)
             return true
+        case .navigate(let command):
+            return await command.deliverUnlessCancelled(in: environment)
         case .run(let run):
             return await processRun(run: run, environment: environment, send: send)
         case .concatenate(let works):

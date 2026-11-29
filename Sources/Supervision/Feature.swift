@@ -22,9 +22,10 @@ import IssueReporting
 /// Chained key-path reads (e.g. `\.some.nested.value`) notify observers only when that specific property changes.
 ///
 /// ## Action Dispatch ##
-/// ``Feature`` uses an `AsyncStream` to dispatch actions sequentially. Exceptions:
-/// 1) cancellation ``Work`` is handled immediately instead of waiting in the queue, and
-/// 2) subscriptions do not block the stream while they run.
+/// ``send(_:)`` reduces an action synchronously. A directly returned navigation intent is
+/// delivered on the main actor after the state mutation completes, before `send` returns.
+/// Cancellation also bypasses the work queue. Other work is queued in an `AsyncStream` and
+/// subscriptions can continue running after the queue advances.
 ///
 /// Actions can be dispatched by calling the ``send(_:)`` function of the ``Feature``.
 ///
@@ -44,7 +45,7 @@ public final class Feature<F: FeatureBlueprint>: Observable {
 
     private let actionContinuation: AsyncStream<F.FeatureWork>.Continuation
     private let actionStream: AsyncStream<F.FeatureWork>
-    private let dependency: Dependency!
+    private let dependency: Dependency?
     private let worker: Worker<Action, Dependency>
 
     private nonisolated let logger: Logger
@@ -84,13 +85,6 @@ public final class Feature<F: FeatureBlueprint>: Observable {
         self.actionStream = stream
         self.actionContinuation = continuation
 
-        self.processingTask = Task { [weak self] in
-            for await work in stream {
-                guard let self else { return }
-                await self.processAsyncWork(work)
-            }
-        }
-
         let mirror = Mirror(reflecting: state)
         if mirror.displayStyle != .struct {
             logger.error(
@@ -127,7 +121,7 @@ public final class Feature<F: FeatureBlueprint>: Observable {
         self.processingTask = Task { [weak self] in
             for await work in stream {
                 guard let self else { return }
-                await self.processAsyncWork(work)
+                await self.processAsyncWork(work, dependency: dependency)
             }
         }
 
@@ -231,33 +225,32 @@ extension Feature {
 }
 
 extension Feature {
-    /// Dispatches an action to be performed by the ``Feature``'s `Worker`
-    ///
-    /// - Parameters:
-    ///    - action: Action to be performed
+    /// Reduces an action and dispatches its returned work.
     public func send(_ action: Action) {
         guard continueAfterActionMapper(action) else { return }
         let work = work(from: action)
-        guard !didHandleCancellation(from: work) else { return }
-        
-        if case .done = work.operation { return }
-        
-        actionContinuation.yield(work)
-    }
-
-    private func processAsyncWork(_ work: F.FeatureWork) async {
+        guard let dependency else { return }
         switch work.operation {
         case .done:
             return
-        case .concatenate, .merge, .run, .cancel:
-            await worker.handle(work: work, environment: dependency) { @MainActor [weak self] action in
-                guard let self else {
-                    reportIssue("self is deallocated when processing an action")
-                    return
-                }
-
-                send(action)
+        case .navigate(let command):
+            command.deliver(in: dependency)
+        case .cancel:
+            Task { [worker] in
+                await worker.handle(work: work, environment: dependency, send: { _ in })
             }
+        case .concatenate, .merge, .run:
+            actionContinuation.yield(work)
+        }
+    }
+
+    private func processAsyncWork(_ work: F.FeatureWork, dependency: Dependency) async {
+        await worker.handle(work: work, environment: dependency) { @MainActor [weak self] action in
+            guard let self else {
+                reportIssue("self is deallocated when processing an action")
+                return
+            }
+            send(action)
         }
     }
 }
@@ -287,7 +280,9 @@ extension Feature {
     /// Creates a feature instance configured for SwiftUI previews.
     ///
     /// Use this to provide an initial preview state and optionally intercept outgoing
-    /// actions while running in `DEBUG` builds.
+    /// actions while running in `DEBUG` builds. This initializer has no dependency.
+    /// Actions can update state, and their returned work is skipped. Use a feature
+    /// with preview dependencies to exercise navigation or effects.
     ///
     /// - Parameters:
     ///   - state: The initial state used to initialize the preview feature.
@@ -345,16 +340,6 @@ extension Feature {
                 featureID: id
             )
         }
-    }
-
-    @inline(__always)
-    private func didHandleCancellation(from work: Work<Action, Dependency>) -> Bool {
-        if case .cancel = work.operation {
-            Task { await worker.handle(work: work, environment: dependency, send: { _ in }) }
-            return true
-        }
-
-        return false
     }
 }
 

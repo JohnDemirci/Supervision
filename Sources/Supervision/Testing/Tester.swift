@@ -59,10 +59,7 @@ extension Tester {
         inspection: RunInspection<Action, Environment>,
         assertion: ((State) -> Void)? = nil
     ) -> any Inspection<Action, Environment> {
-        send(
-            worker.feedResult(result, for: inspection),
-            assertion: assertion
-        )
+        feed(.taskResult(result), to: inspection, assertion: assertion)
     }
 
     public func feedValue<V>(
@@ -70,10 +67,31 @@ extension Tester {
         inspection: RunInspection<Action, Environment>,
         assertion: ((State) -> Void)? = nil
     ) -> any Inspection<Action, Environment> {
-        send(
-            worker.feedValue(value, for: inspection),
-            assertion: assertion
-        )
+        feed(.streamValue(value), to: inspection, assertion: assertion)
+    }
+
+    private func feed(
+        _ input: TestInput,
+        to run: RunInspection<Action, Environment>,
+        assertion: ((State) -> Void)?
+    ) -> any Inspection<Action, Environment> {
+        do {
+            switch try worker.feed(input, to: run) {
+            case .action(let action):
+                if !run.run.configuration.isSubscription { worker.finish(run) }
+                return send(action, assertion: assertion)
+            case .work(let work):
+                let inspection = worker.register(work, producedBy: run)
+                assertion?(_state)
+                return inspection
+            case .none:
+                if !run.run.configuration.isSubscription { worker.finish(run) }
+                assertion?(_state)
+                return worker.register(.done)
+            }
+        } catch {
+            return worker.failed(error)
+        }
     }
 }
 

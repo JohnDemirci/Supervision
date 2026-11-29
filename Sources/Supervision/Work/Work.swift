@@ -15,6 +15,7 @@ public struct Work<Output, Environment>: Sendable, Hashable {
     public enum Operation: Sendable, Hashable {
         case done
         case cancel(AnyHashableSendable)
+        case navigate(NavigationCommand<Environment>)
         case run(Run)
         indirect case merge(Array<Work<Output, Environment>>)
         indirect case concatenate(Array<Work<Output, Environment>>)
@@ -71,12 +72,12 @@ public struct Work<Output, Environment>: Sendable, Hashable {
     public struct Run: Hashable, Sendable {
         let configuration: RunConfiguration
         let execute: ExecutionContext<Output, Environment>
-        let testPlan: TestPlan<Output>?
+        let testPlan: TestPlan<Output, Environment>?
 
         init(
             configuration: RunConfiguration = .init(),
             execute: ExecutionContext<Output, Environment>,
-            testPlan: TestPlan<Output>? = nil
+            testPlan: TestPlan<Output, Environment>? = nil
         ) {
             self.configuration = configuration
             self.execute = execute
@@ -152,19 +153,14 @@ extension Work {
                         catch is CancellationError { return }
                         catch { await send(map(.failure(error))) }
                     },
-                    testPlan: isTesting ? TestPlan<Output>(
-                        kind: .task,
-                        expectedInputType: Result<Value, Error>.self,
-                        isContinuous: false,
-                        feed: { input in
-                            guard
-                                case let .taskResult(any) = input,
-                                let typed = any as? Result<Value, Error>
-                            else { return [] }
-
-                            return [map(typed)]
+                    testPlan: { input throws(InspectionFailure) in
+                        guard case .taskResult(let value) = input,
+                              let result = value as? Result<Value, Error> else {
+                            throw .invalidInput(expected: String(describing: Result<Value, Error>.self))
                         }
-                    ) : nil
+                        if case .failure(let error) = result, error is CancellationError { return .none }
+                        return .action(map(result))
+                    }
                 )
             )
         )
@@ -204,25 +200,12 @@ extension Work {
                             return
                         }
                     },
-                    testPlan: isTesting ? TestPlan(
-                        kind: .stream,
-                        expectedInputType: Value.self,
-                        isContinuous: true,
-                        feed: { input in
-                            switch input {
-                            case let .streamValues(values):
-                                return values.compactMap {
-                                    $0 as? Value
-                                }.map {
-                                    map(.success($0))
-                                }
-                            case let .streamFailure(error):
-                                return [map(.failure(error))]
-                            case .streamFinished, .taskResult:
-                                return []
-                            }
+                    testPlan: { input throws(InspectionFailure) in
+                        guard case .streamValue(let value) = input, let element = value as? Value else {
+                            throw .invalidInput(expected: String(describing: Value.self))
                         }
-                    ) : nil
+                        return .action(map(.success(element)))
+                    }
                 )
             )
         )
@@ -441,6 +424,8 @@ extension Work {
             return .done
         case .cancel(let id):
             return .cancel(id)
+        case .navigate(let command):
+            return Work<NewOutput, Environment>(operation: .navigate(command))
         case .merge(let works):
             return Work<NewOutput, Environment>.merge(
                 Work.map(from: works, transform: transform)
@@ -472,6 +457,8 @@ extension Work {
             return .done
         case .cancel(let id):
             return .cancel(id)
+        case .navigate(let command):
+            return Work<NewOutput, Environment>(operation: .navigate(command))
         case .merge(let works):
             return Work<NewOutput, Environment>.merge(
                 Work.flatMap(from: works, transform: transform)
@@ -505,12 +492,14 @@ extension Work where Output: Sendable {
                     execute: ExecutionContext { _, send in
                         await send(output)
                     },
-                    testPlan: TestPlan(
-                        kind: .task,
-                        expectedInputType: Void.self,
-                        isContinuous: false,
-                        feed: { _ in [output] }
-                    )
+                    testPlan: { input throws(InspectionFailure) in
+                        guard case .taskResult(let value) = input,
+                              let result = value as? Result<Void, Error>,
+                              case .success = result else {
+                            throw .invalidInput(expected: "a successful Void result for Work.send")
+                        }
+                        return .action(output)
+                    }
                 )
             )
         )
@@ -545,6 +534,8 @@ private extension Work {
         switch operation {
         case .done, .cancel:
             return
+        case .navigate(let command):
+            await command.deliverUnlessCancelled(in: environment)
         case .run(let run):
             await run.execute.execution(environment, send)
         case .merge(let works):
@@ -574,7 +565,7 @@ private extension Work {
         case .concatenate(let works):
             Work(operation: .concatenate(works.map { $0.modifyRun(transform) }))
 
-        case .done, .cancel:
+        case .done, .cancel, .navigate:
             self
         }
     }
@@ -585,32 +576,26 @@ private extension Work.Run {
         from run: Work<OldOutput, Environment>.Run,
         transform: @Sendable @escaping (OldOutput) -> NewOutput
     ) -> Work<NewOutput, Environment>.Run {
-        Work<NewOutput,Environment>.Run(
-            configuration: Work<NewOutput,
-            Environment>.RunConfiguration(
-                name: run.configuration.name,
-                cancellationID: run.configuration.cancellationID,
-                cancelInFlight: run.configuration.cancelInFlight,
-                fireAndForget: run.configuration.fireAndForget,
-                debounce: run.configuration.debounce,
-                throttle: run.configuration.throttle,
-                priority: run.configuration.priority
-            ),
+        let testPlan: TestPlan<NewOutput, Environment>?
+        if let plan = run.testPlan {
+            testPlan = { (input: TestInput) throws(InspectionFailure) -> TestOutput<NewOutput, Environment> in
+                switch try plan(input) {
+                case .action(let action): return .action(transform(action))
+                case .work(let work): return .work(work.map(transform))
+                case .none: return .none
+                }
+            }
+        } else {
+            testPlan = nil
+        }
+        return Work<NewOutput, Environment>.Run(
+            configuration: .init(run.configuration),
             execute: ExecutionContext<NewOutput, Environment> { env, send in
                 await run.execute.execution(env) { output in
                     await send(transform(output))
                 }
             },
-            testPlan: run.testPlan.map { currentPlan in
-                TestPlan<NewOutput>(
-                    kind: TestPlan<NewOutput>.Kind(rawValue: currentPlan.kind.rawValue)!,
-                    expectedInputType: currentPlan.expectedInputType,
-                    isContinuous: currentPlan.isContinuous,
-                    feed: { input in
-                        currentPlan.feed(input).map(transform)
-                    }
-                )
-            }
+            testPlan: testPlan
         )
     }
 
@@ -618,24 +603,27 @@ private extension Work.Run {
         from run: Work<OldOutput, Environment>.Run,
         transform: @Sendable @escaping (OldOutput) -> Work<NewOutput, Environment>
     ) -> Work<NewOutput, Environment>.Run where Environment: Sendable {
-        Work<NewOutput,Environment>.Run(
-            configuration: Work<NewOutput,
-            Environment>.RunConfiguration(
-                name: run.configuration.name,
-                cancellationID: run.configuration.cancellationID,
-                cancelInFlight: run.configuration.cancelInFlight,
-                fireAndForget: run.configuration.fireAndForget,
-                debounce: run.configuration.debounce,
-                throttle: run.configuration.throttle,
-                priority: run.configuration.priority
-            ),
+        let testPlan: TestPlan<NewOutput, Environment>?
+        if let plan = run.testPlan {
+            testPlan = { (input: TestInput) throws(InspectionFailure) -> TestOutput<NewOutput, Environment> in
+                switch try plan(input) {
+                case .action(let action): return .work(transform(action))
+                case .work(let work): return .work(work.flatMap(transform))
+                case .none: return .none
+                }
+            }
+        } else {
+            testPlan = nil
+        }
+        return Work<NewOutput, Environment>.Run(
+            configuration: .init(run.configuration),
             execute: ExecutionContext<NewOutput, Environment> { env, send in
                 await run.execute.execution(env) { output in
                     let mapped = transform(output)
                     await mapped.perform(environment: env, send: send)
                 }
             },
-            testPlan: nil
+            testPlan: testPlan
         )
     }
 }
@@ -648,6 +636,8 @@ extension Work.Operation {
         case (.done, .done):
             return true
         case let (.cancel(l), .cancel(r)):
+            return l == r
+        case let (.navigate(l), .navigate(r)):
             return l == r
         case let (.run(l), .run(r)):
             return l == r
@@ -677,6 +667,9 @@ extension Work.Operation {
         case .concatenate(let works):
             hasher.combine(4)
             hasher.combine(works)
+        case .navigate(let command):
+            hasher.combine(5)
+            hasher.combine(command)
         }
     }
 }

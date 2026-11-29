@@ -130,6 +130,7 @@ Always handle both success and failure when mapping a throwing dependency to
 | `.fireAndForget` | Run work that intentionally emits no action |
 | `.send` | Emit an action through the work pipeline |
 | `.cancel` | Cancel work with a cancellation identifier |
+| `.navigate` (checkout) | Request a destination or flow action through `NavigationDependencies` |
 | `.merge` | Run independent work concurrently |
 | `.concatenate` | Run ordered work sequentially |
 | `.map` / `.flatMap` | Transform emitted actions or expand them into more work |
@@ -138,6 +139,10 @@ Use `.named`, `.priority`, `.debounce`, `.throttle`, and `.cancellable` to confi
 run work. Throttled work must have a cancellation identifier. `merge` and
 `concatenate` accept at most five non-`.done` operations in v3.3.0, and a grouped work
 cannot have one shared cancellation identifier.
+
+Return a navigation command directly from the action that chooses the destination,
+including a result action after an async save. A direct command is delivered on
+the main actor before `Feature.send` returns. See the [navigation guide](navigation.md).
 
 Cancellation behavior is deliberate:
 

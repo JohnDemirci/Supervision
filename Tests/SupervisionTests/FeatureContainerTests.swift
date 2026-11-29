@@ -69,9 +69,9 @@ struct FeatureContainerTests {
 
     @Test
     func `testing container does not evaluate the dependency closure`() {
-        let injected = Feature<TodoFeature>.makePreview(
+        let injected = Feature<TodoFeature>(
             state: .init(todos: ["Preview todo"]),
-            previewActionMapper: nil
+            dependency: .init(client: TodoClient())
         )
         let container = TestingFeatureContainer<Void>(features: [injected])
 

@@ -6,39 +6,19 @@
 //
 
 import Foundation
-import IssueReporting
 
-public final class DoneInspection<Action, Environment>: _Inspection {
-    enum Event {
-        case didComplete(AnyHashableSendable)
-    }
-
-    public typealias Action = Action
-    public typealias Environment = Environment
-
-    public let work: InspectedWork
-    public var scope: InspectionScope { .done }
+public final class DoneInspection<Action, Environment>: ManagedInspection {
+    public let work: Work<Action, Environment>
+    public let scope = InspectionScope.done
     public let id = AnyHashableSendable(value: UUID())
+    weak var worker: TestWorker<Action, Environment>?
 
-    var didFinishAssertion: Bool = false
-    var sendEvent: (Event) -> Void
-
-    init(
-        work: InspectedWork,
-        sendEvent: @escaping (Event) -> Void
-    ) {
+    init(work: Work<Action, Environment>, worker: TestWorker<Action, Environment>) {
         self.work = work
-        self.sendEvent = sendEvent
-    }
-
-    deinit {
-        if !self.didFinishAssertion {
-            reportIssue("Did not dismiss `DoneInspection` before deallocation.")
-        }
+        self.worker = worker
     }
 
     public func complete() {
-        self.didFinishAssertion = true
-        self.sendEvent(.didComplete(id))
+        worker?.finish(self)
     }
 }

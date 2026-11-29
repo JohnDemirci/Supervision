@@ -24,13 +24,6 @@ struct AppDependencies: Sendable {
 let container = FeatureContainer(
     dependency: AppDependencies(loadCount: { 42 })
 )
-
-let counter = container.feature(
-    type: RemoteCounterFeature.self,
-    state: .init()
-) { dependencies in
-    RemoteCounterFeature.Dependency(loadCount: dependencies.loadCount)
-}
 ```
 
 Identity controls reuse:
@@ -46,8 +39,8 @@ Identity controls reuse:
 
 ## Inject a container into SwiftUI
 
-Install a container at an application or scene boundary and recover its dependency
-type with `@ContainerEnvironment`:
+Install a container at an application or scene boundary. The view that displays
+the counter uses `@ContainerEnvironment` to resolve its feature when needed.
 
 ```swift
 RootView()

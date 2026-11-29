@@ -1,8 +1,8 @@
 # Testing Supervision Features
 
 Use `Tester` to execute synchronous action handling and inspect the returned `Work`
-without running live dependencies. The examples target Supervision v3.3.0 and Swift
-Testing.
+without running live dependencies. The examples use Swift Testing. The navigation
+assertions require the checkout that adds `Work.navigate(_:)`.
 
 ## Assert state and work together
 
@@ -57,6 +57,25 @@ func refreshLoadsRemoteCount() throws {
 Add a failure-result test when failure changes state or behavior. Feeding a result
 executes the work's result mapper and sends the mapped action through the tester.
 
+## Assert a navigation intent
+
+For a save, feed the dependency's result to the original run. Assert the complete
+intent returned by the success action, including its domain ID.
+
+```swift
+let save = try tester.send(.save).assertRun()
+try tester.feedResult(Result<UUID, Error>.success(id), inspection: save)
+    .assertNavigation(.createdPerson(id))
+```
+
+The assertion consumes the command without requiring a navigator. Test the
+failure action separately. For groups, capture the typed `childInspections`
+after `assertConcatenate()` or `assertMerge()` and assert each child. Concatenation
+checks declaration order. A live feature with a recording navigator can verify
+delivery and reentrancy. In this checkout, feeding a run transformed with `flatMap`
+returns an inspection of the work produced by the transform. A navigation command
+there can be asserted directly with `assertNavigation(_:)`.
+
 ## Test subscriptions
 
 Feed each stream element individually, assert the resulting action's work, then test
@@ -99,8 +118,14 @@ asserting the outer type.
 
 The harness reports unfinished expectations. Complete every returned inspection by
 asserting it and feeding any expected result or value. Call `forget()` only when the
-test deliberately does not care about completion. Non-subscription fire-and-forget
-run inspections are marked forgotten by `assertRun()`.
+test deliberately does not care about completion. Asserting `Work.fireAndForget`
+completes its inspection. A background `.run` that produces an action can still
+receive a result after `assertRun()`.
+
+In this checkout, each handle belongs to its issuing tester. An invalid feed
+returns a failed inspection whose assertion throws `InspectionFailure`. A
+cancelled or replaced handle is inactive. Cancel or forget each active
+subscription, including one launched inside a group.
 
 After changing a feature, cover:
 

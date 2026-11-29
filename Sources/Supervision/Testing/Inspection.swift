@@ -10,7 +10,6 @@ import IssueReporting
 
 public protocol Inspection<Action, Environment>: AnyObject, Identifiable {
     typealias InspectedWork = Work<Action, Environment>
-
     associatedtype Action
     associatedtype Environment
 
@@ -19,137 +18,21 @@ public protocol Inspection<Action, Environment>: AnyObject, Identifiable {
     var id: AnyHashableSendable { get }
 }
 
-protocol _Inspection<Action, Environment>: Inspection {
-    associatedtype Event = Void
-
-    var toBeForgotten: Bool  { get set }
-    var sendEvent: (Event) -> Void { get }
+protocol ManagedInspection<Action, Environment>: Inspection {
+    var worker: TestWorker<Action, Environment>? { get }
 }
 
-extension _Inspection where Event == Void {
-    var sendEvent: (Event) -> Void {
-        { _ in }
-    }
+protocol GroupInspection<Action, Environment>: ManagedInspection {
+    var remaining: [any ManagedInspection<Action, Environment>] { get set }
 }
 
-extension _Inspection {
-    var toBeForgotten: Bool {
-        get { false }
-        set {  }
-    }
-}
-
-public enum InspectionFailure: Error {
+public enum InspectionFailure: Error, Equatable {
     case scopeMismatch
     case castingFailed
-}
-
-extension Inspection {
-    @discardableResult
-    public func assertDone(
-        file: StaticString = #file,
-        line: UInt = #line
-    ) throws -> DoneInspection<Action, Environment> {
-        let inspection = try assertConcrete(
-            scope: .done,
-            as: DoneInspection<Action, Environment>.self,
-            file: file,
-            line: line
-        )
-
-        inspection.complete()
-
-        return inspection
-    }
-
-    public func assertCancel(
-        file: StaticString = #file,
-        line: UInt = #line
-    ) throws -> CancelInspection<Action, Environment> {
-        let inspection = try assertConcrete(
-            scope: .cancel,
-            as: CancelInspection<Action, Environment>.self,
-            file: file,
-            line: line
-        )
-
-        inspection.startCancellation()
-
-        return inspection
-    }
-
-    public func assertRun(
-        file: StaticString = #file,
-        line: UInt = #line
-    ) throws -> RunInspection<Action, Environment> {
-        let inspection = try assertConcrete(
-            scope: .run,
-            as: RunInspection<Action, Environment>.self,
-            file: file,
-            line: line
-        )
-
-        if !inspection.isSubscription {
-            if inspection.config.fireAndForget {
-                inspection.toBeForgotten = true
-            }
-        }
-
-        return inspection
-    }
-
-    public func assertMerge(
-        file: StaticString = #file,
-        line: UInt = #line
-    ) throws -> MergeInspection<Action, Environment> {
-        try assertConcrete(
-            scope: .merge,
-            file: file,
-            line: line
-        )
-    }
-
-    public func assertConcatenate(
-        file: StaticString = #file,
-        line: UInt = #line
-    ) throws -> ConcatenateInspection<Action, Environment> {
-        try assertConcrete(
-            scope: .concatenate,
-            file: file,
-            line: line
-        )
-    }
-
-    private func assertConcrete<T: Inspection>(
-        scope expectedScope: InspectionScope,
-        as inspectionType: T.Type = T.self,
-        file: StaticString,
-        line: UInt
-    ) throws -> T where T.Action == Action, T.Environment == Environment {
-        guard scope == expectedScope else {
-            reportIssue(InspectionFailure.scopeMismatch)
-            throw InspectionFailure.scopeMismatch
-        }
-
-        guard let typedInspection = self as? T else {
-            reportIssue(InspectionFailure.castingFailed)
-            throw InspectionFailure.castingFailed
-        }
-
-        return typedInspection
-    }
-}
-
-extension Inspection {
-    public func forget() {
-        let current = self as! (any _Inspection<Action, Environment>)
-        current.toBeForgotten = true
-    }
-}
-
-enum InspectionStatus {
-    case pending
-    case finished
+    case navigationIntentMismatch(expected: String, actual: String)
+    case foreignInspection
+    case inactiveInspection
+    case invalidInput(expected: String)
 }
 
 public enum InspectionScope {
@@ -159,4 +42,107 @@ public enum InspectionScope {
     case merge
     case concatenate
     case subscription
+    case navigate
+    case failed
+}
+
+// Feeding is nonthrowing for existing callers. An invalid feed is a pending
+// failure until asserted, just like an unverified work expectation.
+final class FailedInspection<Action, Environment>: ManagedInspection {
+    let work: Work<Action, Environment> = .done
+    let scope = InspectionScope.failed
+    let id = AnyHashableSendable(value: UUID())
+    weak var worker: TestWorker<Action, Environment>?
+    let failure: InspectionFailure
+
+    init(_ failure: InspectionFailure, worker: TestWorker<Action, Environment>) {
+        self.failure = failure
+        self.worker = worker
+    }
+}
+
+extension Inspection {
+    private func checked<T: ManagedInspection>(_ type: T.Type, scope expected: InspectionScope) throws -> T
+    where T.Action == Action, T.Environment == Environment {
+        if let failed = self as? FailedInspection<Action, Environment> {
+            failed.worker?.finish(failed)
+            throw failed.failure
+        }
+        guard scope == expected else { throw InspectionFailure.scopeMismatch }
+        guard let inspection = self as? T else { throw InspectionFailure.castingFailed }
+        guard inspection.worker?.isActive(inspection) == true else {
+            throw InspectionFailure.inactiveInspection
+        }
+        return inspection
+    }
+
+    @discardableResult
+    public func assertDone(
+        file: StaticString = #file,
+        line: UInt = #line
+    ) throws -> DoneInspection<Action, Environment> {
+        let inspection = try checked(DoneInspection<Action, Environment>.self, scope: .done)
+        inspection.complete()
+        return inspection
+    }
+
+    @discardableResult
+    public func assertCancel(
+        file: StaticString = #file,
+        line: UInt = #line
+    ) throws -> CancelInspection<Action, Environment> {
+        let inspection = try checked(CancelInspection<Action, Environment>.self, scope: .cancel)
+        inspection.worker?.applyCancellation(inspection)
+        return inspection
+    }
+
+    public func assertRun(
+        file: StaticString = #file,
+        line: UInt = #line
+    ) throws -> RunInspection<Action, Environment> {
+        let inspection = try checked(RunInspection<Action, Environment>.self, scope: .run)
+        inspection.worker?.acknowledge(inspection)
+        return inspection
+    }
+
+    public func assertMerge(
+        file: StaticString = #file,
+        line: UInt = #line
+    ) throws -> MergeInspection<Action, Environment> {
+        try checked(MergeInspection<Action, Environment>.self, scope: .merge)
+    }
+
+    public func assertConcatenate(
+        file: StaticString = #file,
+        line: UInt = #line
+    ) throws -> ConcatenateInspection<Action, Environment> {
+        try checked(ConcatenateInspection<Action, Environment>.self, scope: .concatenate)
+    }
+
+    public func forget() {
+        guard let inspection = self as? any ManagedInspection<Action, Environment> else { return }
+        if let failed = self as? FailedInspection<Action, Environment>, failed.worker?.isActive(failed) == true {
+            reportIssue(failed.failure)
+        }
+        inspection.worker?.forget(inspection)
+    }
+}
+
+extension Inspection where Environment: NavigationDependencies {
+    /// Verifies the requested intent without invoking the navigator.
+    public func assertNavigation(
+        _ expected: Environment.Intent,
+        file: StaticString = #file,
+        line: UInt = #line
+    ) throws {
+        let inspection = try checked(NavigationInspection<Action, Environment>.self, scope: .navigate)
+        guard case .navigate(let command) = inspection.work.operation else { throw InspectionFailure.scopeMismatch }
+        inspection.worker?.finish(inspection)
+        guard command.intent == expected else {
+            throw InspectionFailure.navigationIntentMismatch(
+                expected: String(reflecting: expected),
+                actual: String(reflecting: command.intent)
+            )
+        }
+    }
 }

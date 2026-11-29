@@ -9,36 +9,14 @@ import Foundation
 
 // MARK: - Test Plan
 
-struct TestPlan<Action>: @unchecked Sendable {
-    enum Kind: Hashable, Sendable, RawRepresentable {
-        case task
-        case stream
-
-        typealias RawValue = String
-
-        init?(rawValue: String) {
-            if rawValue == "task" {
-                self = .task
-            } else if rawValue == "stream" {
-                self = .stream
-            } else {
-                return nil
-            }
-        }
-
-        var rawValue: String {
-            switch self {
-            case .task: "task"
-            case .stream: "stream"
-            }
-        }
-    }
-
-    let kind: Kind
-    let expectedInputType: Any.Type
-    let isContinuous: Bool
-    let feed: @Sendable (TestInput) -> [Action]
+enum TestOutput<Action, Environment> {
+    case action(Action)
+    case work(Work<Action, Environment>)
+    case none
 }
+
+typealias TestPlan<Action, Environment> =
+    @Sendable (TestInput) throws(InspectionFailure) -> TestOutput<Action, Environment>
 
 // MARK: - Execution Context
 
@@ -74,6 +52,19 @@ struct ExecutionContext<Action, Dependency>: Hashable, Sendable {
 // MARK: - Work.RunConfiguration Extensions
 
 extension Work.RunConfiguration {
+    init<OtherOutput>(_ source: Work<OtherOutput, Environment>.RunConfiguration) {
+        self.init(
+            name: source.name,
+            cancellationID: source.cancellationID,
+            cancelInFlight: source.cancelInFlight,
+            fireAndForget: source.fireAndForget,
+            isSubscription: source.isSubscription,
+            debounce: source.debounce,
+            throttle: source.throttle,
+            priority: source.priority
+        )
+    }
+
     func with(
         name: String?? = nil,
         cancellationID: AnyHashableSendable?? = nil,
@@ -97,9 +88,7 @@ extension Work.RunConfiguration {
     }
 }
 
-enum TestInput: @unchecked Sendable {
-    case taskResult(Any)              // expects Result<T, Error> boxed as Any
-    case streamValues([Any])          // expects [Element] boxed as Any
-    case streamFailure(Error)
-    case streamFinished
+enum TestInput {
+    case taskResult(Any)
+    case streamValue(Any)
 }

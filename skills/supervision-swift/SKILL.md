@@ -17,7 +17,8 @@ Before writing code:
 1. Inspect `Package.swift`, `Package.resolved`, existing `import Supervision` sites,
    and nearby features and tests.
 2. Determine the resolved Supervision version. These references use v3.3.0 as
-   their baseline. The composition reference also covers subsequent checkout changes.
+   their baseline. The composition and navigation references also cover APIs added
+   in this checkout. Check for `Work.navigate(_:)` before using it in a client.
 3. Prefer checked-out package source and compiler-visible interfaces over these
    references when the resolved version differs.
 4. If source for a different version is unavailable, consult matching release
@@ -53,8 +54,8 @@ Read more than one reference when the request crosses those concerns.
   start untracked `Task` values inside `process` as a substitute for `Work`.
 - Prefer action-driven SwiftUI bindings. Use direct bindings only for UI-local or
   high-frequency values that intentionally bypass feature logic.
-- Preserve feature identity and ownership. Do not recreate a feature on each view
-  evaluation or assume a container strongly retains it.
+- Create or resolve each feature when a screen or flow first needs it. Let its
+  owner retain the same instance across view updates. Live containers cache features weakly.
 
 ## Complete the task
 

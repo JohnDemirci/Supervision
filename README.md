@@ -17,6 +17,7 @@ feature behavior remains explicit, composable, and testable.
 - [AI agent skill](#ai-agent-skill)
 - [Quick start](#quick-start)
 - [Asynchronous work](#asynchronous-work)
+- [Navigation](#navigation)
 - [Dependencies and feature containers](#dependencies-and-feature-containers)
 - [SwiftUI integration](#swiftui-integration)
 - [Feature composition](#feature-composition)
@@ -83,8 +84,8 @@ The architecture is built around a few principles:
 
 `Feature`, `FeatureContainer`, `ComposedFeature`, and `Shared` are isolated to the
 main actor. Calling `send` processes the action and its immediate state mutations
-synchronously on that actor. Any returned work is then submitted to an actor-backed
-worker.
+synchronously on that actor. A directly returned `.navigate` calls the feature's
+navigator before `send` returns. The worker handles groups and asynchronous effects.
 
 Ordinary work is consumed in submission order. A non-fire-and-forget operation must
 finish before the worker advances to the next submitted operation. Subscriptions and
@@ -96,7 +97,7 @@ tracked and untracked tasks are cancelled.
 
 ## Requirements
 
-- Swift 6.2
+- Swift 6.4 for this checkout (Swift 6.2 for v3.3.0)
 - iOS 26 or later
 - macOS 26 or later
 - tvOS 26 or later
@@ -296,6 +297,7 @@ struct RemoteCounterFeature: FeatureBlueprint {
 | `.subscribe` | Consume an `AsyncSequence` and send an action for each value |
 | `.fireAndForget` | Perform work that does not produce an action |
 | `.cancel` | Cancel work registered with a cancellation identifier |
+| `.navigate` | Deliver a typed intent to the feature's navigator on the main actor |
 | `.merge` | Run independent work concurrently |
 | `.concatenate` | Run work sequentially |
 | `.send` | Emit an action as a work operation |
@@ -336,6 +338,42 @@ case .stopObserving:
 
 In this example, `dependency.counts()` returns an async sequence and
 `countReceived` handles each value or terminal error through the normal action path.
+
+## Navigation
+
+Give each flow its own intent type. For example, a People feature can request a
+person's detail or editor, go back one level, or close its presentation.
+
+```swift
+enum PeopleIntent: Hashable, Sendable {
+    case showPerson(UUID)
+    case editPerson(UUID)
+    case back
+    case close
+}
+
+struct PeopleDependencies: NavigationDependencies {
+    let navigator: any Navigator<PeopleIntent>
+}
+```
+
+Use `PeopleDependencies` as the feature's `Dependency`. In `process`, a case such as
+`case .selected(let id): return .navigate(.showPerson(id))` describes the whole
+request. A save-result action can return navigation in exactly the same way.
+
+At scene assembly, inject a named `PeopleNavigator` that implements
+`navigate(_ intent: PeopleIntent)`. It maps each intent to a scene action. The
+scene owns the path and presented item. It can push a detail, present an editor,
+pop the originating stack, or dismiss a matching sheet. Each flow builds its own
+destination views. The [navigation guide](skills/supervision-swift/references/navigation.md)
+shows the adapter, presentation scoping, and bindings.
+
+A directly returned command runs after the reducer releases its state and before
+`send` returns. Within `.concatenate`, delivery waits its turn. Within `.merge`,
+delivery order is unspecified. This API is available in this checkout. When upgrading,
+handle `.navigate` in exhaustive switches over `Work.Operation` and `InspectionScope`.
+The testing API also adds `.failed` to `InspectionScope` and cases for mismatched
+intents, foreign or inactive handles, and invalid inputs to `InspectionFailure`.
 
 ## Dependencies and feature containers
 
@@ -751,8 +789,11 @@ func refreshLoadsTheRemoteCount() throws {
 }
 ```
 
-Inspections can assert `.done`, `.run`, `.cancel`, `.merge`, and `.concatenate`
-operations. Run inspections also expose configuration such as cancellation behavior,
+Assert a navigation request with
+`try tester.send(.selected(id)).assertNavigation(.showPerson(id))`. The tester
+compares the intent, including its associated values, without invoking a navigator.
+Inspections also cover `.done`, `.run`, `.cancel`, `.merge`, and `.concatenate`.
+Run inspections expose configuration such as cancellation behavior,
 debounce, throttle, and subscription status.
 
 Subscription tests feed individual sequence elements through `feedValue`, then cancel
@@ -777,6 +818,20 @@ should be asserted and completed, or marked with `forget()` when the test intent
 does not care about its completion. This makes unverified effects visible instead of
 silently discarding them.
 
+A run handle belongs to the tester that issued it. Feed a one-shot result once.
+Cancel or explicitly forget an active subscription, including a subscription that
+has been mapped. Invalid feeds leave feature state untouched and return an
+inspection with scope `.failed`. Asserting it throws `InspectionFailure` with the
+reason. Dropping it reports the failure at teardown. The package's Swift Testing
+target links `IssueReportingTestSupport` from `xctest-dynamic-overlay` to record
+those diagnostics.
+
+For a run that uses `flatMap`, feed the original input and assert the returned
+work. For example, when the transform returns `.navigate(.showPerson(id))`, use
+`try tester.feedResult(result, inspection: run).assertNavigation(.showPerson(id))`.
+A one-shot dependency that throws `CancellationError` can be asserted with
+`assertDone()`.
+
 ## API overview
 
 | Type | Responsibility |
@@ -785,6 +840,7 @@ silently discarding them.
 | `Feature` | Owns observable state and dispatches actions |
 | `Context` | Provides scoped state access while processing an action |
 | `Work` | Describes asynchronous effects and their coordination |
+| `Navigator` / `NavigationDependencies` | Deliver a flow's typed navigation intents to its scene |
 | `FeatureContainer` | Creates, caches, and injects live features |
 | `TestingFeatureContainer` | Resolves explicitly injected features in tests and previews |
 | `ComposedFeature` | Projects behavior and state from parent features |
@@ -795,7 +851,7 @@ silently discarding them.
 
 ## Project status
 
-Supervision is actively evolving. It currently requires Swift 6.2, the latest Apple
+Supervision is actively evolving. This checkout requires Swift 6.4, the Apple
 platform releases listed above, and experimental Swift lifetime features. Review
 release notes before upgrading between versions while the public API continues to
 settle.

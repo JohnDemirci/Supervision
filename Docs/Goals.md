@@ -170,10 +170,11 @@ Represent side effects as values and make their lifecycle visible and controllab
 
 **Implemented in code**
 
-- `Work` models `.done`, `.cancel`, `.run`, `.merge`, and `.concatenate`.
+- `Work` models `.done`, `.cancel`, `.navigate`, `.run`, `.merge`, and `.concatenate`.
 - `Work` supports `named`, `cancellable`, `priority`, `throttle`, `debounce`, `map`, `flatMap`, `send`, `fireAndForget`, and `subscribe`.
 - `Worker` is the actor that performs work, tracks in-flight tasks, applies cancellation rules, and records throttle windows.
-- `Feature.send(_:)` converts actions into `Work` and delegates execution to `Worker`.
+- `Feature.send(_:)` reduces each action, releases its state borrow, and delivers a directly returned navigation command to the injected `Navigator` on the main actor. Grouped navigation runs through `Worker` in the group's execution order.
+- A feature with `NavigationDependencies` can return a typed intent. The scene maps that intent to its own route or presentation and can accept SwiftUI binding changes, deep links, and restoration through the same state owner. See the [navigation guide](../skills/supervision-swift/references/navigation.md).
 
 **Example**
 
@@ -446,8 +447,12 @@ Test state transitions and work shape without running real async dependencies.
 
 - `Tester` runs `process(action:context:featureID:)` against in-memory state.
 - `Inspection` is the common protocol for asserting returned `Work`.
+- `assertNavigation(_:)` checks a requested intent and consumes the inspection without invoking a live navigator.
 - `DoneInspection`, `CancelInspection`, `RunInspection`, `MergeInspection`, and `ConcatenateInspection` model the different work shapes.
 - `feedResult(_:inspection:)` and `feedValue(_:inspection:)` drive test plans produced by `.run` and `.subscribe`.
+- A feed belongs to a live inspection from the same tester. Invalid input returns a failed inspection whose assertion throws `InspectionFailure`. A one-shot run consumes one result. A dependency's `CancellationError` produces a `.done` inspection.
+- Feeding a flat-mapped result exposes its resulting work for inspection. A concatenation advances through that work in order. An acknowledged subscription can continue delivering values while the next child runs.
+- Cancellation uses the active run's cancellation ID. It drops the remaining steps of a cancelled serial run and preserves independent merge children. The incoming run's `cancelInFlight` flag governs replacement.
 
 **Example**
 
