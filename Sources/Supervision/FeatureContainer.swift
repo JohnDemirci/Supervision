@@ -87,11 +87,8 @@ public final class FeatureContainer<Dependency>: ContainerManagement {
         create: @MainActor () -> Feature<F>
     ) -> Feature<F> {
 
-        if let existing = features.object(forKey: id) {
-            return unsafeDowncast(
-                existing,
-                to: Feature<F>.self
-            )
+        if let existing = features.object(forKey: id) as? Feature<F> {
+            return existing
         }
 
         let feature = create()
@@ -104,27 +101,6 @@ public final class FeatureContainer<Dependency>: ContainerManagement {
         return feature
     }
 
-    private func getOrCreate<C: Composed>(
-        id: ReferenceIdentifier,
-        create: @MainActor () -> ComposedFeature<C>
-    ) -> ComposedFeature<C> {
-
-        if let existing = features.object(forKey: id) {
-            return unsafeDowncast(
-                existing,
-                to: ComposedFeature<C>.self
-            )
-        }
-
-        let composed = create()
-
-        features.setObject(
-            composed,
-            forKey: id
-        )
-
-        return composed
-    }
 }
 
 
@@ -135,13 +111,14 @@ extension FeatureContainer {
     public func composedFeature<C: Composed>(
         composed: C
     ) -> ComposedFeature<C> {
-        getOrCreate(
-            id: composed.parents.id
-        ) {
-            ComposedFeature(
-                composed: composed
-            )
+        let id = composed.makeContainerCacheID()
+        if let existing = features.object(forKey: id) as? ComposedFeature<C> {
+            return existing
         }
+
+        let feature = ComposedFeature(composed: composed, containerCacheID: id)
+        features.setObject(feature, forKey: id)
+        return feature
     }
 
     /// Provides a feature whose identity is derived from its state.
@@ -282,7 +259,7 @@ public final class TestingFeatureContainer<Dependency>: ContainerManagement {
     public func composedFeature<C: Composed>(
         composed: C
     ) -> ComposedFeature<C> {
-        let id = composed.parents.id
+        let id = composed.makeContainerCacheID()
 
         if let existing = features[id] {
 

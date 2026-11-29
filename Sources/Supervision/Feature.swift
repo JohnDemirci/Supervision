@@ -59,6 +59,9 @@ public final class Feature<F: FeatureBlueprint>: Observable {
     @inline(__always)
     internal var _state: State
 
+    @usableFromInline
+    internal let stateObservation = StateObservation()
+
     // MARK: - Initialization
 
     #if DEBUG
@@ -151,7 +154,10 @@ public final class Feature<F: FeatureBlueprint>: Observable {
     @inlinable
     @inline(__always)
     public var state: State {
-        _read { yield self._state }
+        _read {
+            stateObservation.access()
+            yield _state
+        }
     }
 
     @inlinable
@@ -259,15 +265,18 @@ extension Feature {
 // MARK: - Feature + Direct Binding
 
 extension Feature {
-    func applyDirectMutation<Value>(keyPath: WritableKeyPath<State, Value>, value: Value) {
-        _state[keyPath: keyPath] = value
+    func setDirectValue<Value>(keyPath: WritableKeyPath<State, Value>, value: Value) {
+        withUnsafeMutablePointer(to: &_state) { pointer in
+            let context = Context(statePointer: pointer, observation: stateObservation)
+            context[dynamicMember: keyPath] = value
+        }
     }
 
     @discardableResult
     func applyDirectMutation<Value: Equatable>(keyPath: WritableKeyPath<State, Value>, value: Value) -> Bool {
         let currentValue = _state[keyPath: keyPath]
         guard currentValue != value else { return false }
-        _state[keyPath: keyPath] = value
+        setDirectValue(keyPath: keyPath, value: value)
         return true
     }
 }
@@ -330,7 +339,8 @@ extension Feature {
             feature.process(
                 action: action,
                 context: Context<F.State>(
-                    statePointer: pointer
+                    statePointer: pointer,
+                    observation: stateObservation
                 ),
                 featureID: id
             )

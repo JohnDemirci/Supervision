@@ -35,10 +35,10 @@ let counter = container.feature(
 
 Identity controls reuse:
 
-- Non-`Identifiable` state uses the feature type, so one live instance per feature
-  type is returned by a container.
-- `Identifiable` state combines its `id` with the feature type, allowing multiple
-  instances of one feature type.
+- `container.feature(type:state:)` looks up a feature by type, including when the
+  state conforms to `Identifiable`.
+- For multiple instances of one feature type, use the `feature(state:)` overload
+  for `Identifiable` state. Its key combines the feature type and the state's ID.
 - A request for an identity already alive returns that feature. Its new initial state
   is ignored and its dependency closure is not evaluated.
 - Live containers store features weakly. Keep a strong owner for every feature that
@@ -89,8 +89,10 @@ Use `directBinding` only when bypassing action logic is intentional, such as UI-
 drag progress. Use `isPresent(keyPath:)` for optional presentation state; writing
 `false` clears the optional, while writing `true` does not create a value.
 
-These bindings preserve SwiftUI transaction animations. Equatable direct bindings
-skip writes that assign the current value.
+Action bindings and direct bindings preserve SwiftUI transaction animations.
+Equatable direct bindings skip writes that assign the current value. If dismissing
+a sheet should dispatch cleanup, bind the optional selection through
+`binding(_:send:)`. The `isPresent` setter clears the selection directly.
 
 ## Preserve view-owned initialization
 
@@ -128,72 +130,42 @@ action continue. Compositions use `ComposedFeature<MyComposition>.preview(...)`.
 
 ## Compose existing features
 
-Use `Composed` to project state and route actions across live parent features without
-copying ownership. Keep the composition's observable `State` nested in the composition:
+For public construction, parent routing, observable projections, and cache identity,
+see [Feature composition](composition.md).
 
-```swift
-struct DashboardComposition: Composed {
-    typealias Parents = ParentFeatures<CounterFeature, ToggleFeature>
+## Coordinate sibling features
 
-    @ObservableValue
-    struct State {
-        var count: Int
-        var isEnabled: Bool
-    }
+Choose the communication mechanism by what the consumer needs.
 
-    enum Action: Sendable {
-        case increment
-        case toggle
-    }
+| Consumer needs | Suggested mechanism |
+| --- | --- |
+| The current collection, including changes made while its screen was closed | Observe the shared repository through `Work.subscribe`. |
+| A one-time reaction to a successful operation in one flow | Inject a typed output closure in the originating feature's `Dependency`. The parent maps it to the receiving action. |
+| Invalidation across independent live features | Inject one `Broadcaster` scoped to the relevant domain. Publish after commit and refetch on subscription or re-entry. |
+| A value already owned by a known live feature | Use `Shared(feature:keypath:)` for a read-only projection. |
 
-    let parents: Parents
+For example, a create form can own the editable draft, validation, and submission
+state. Give its `.run` effect a write capability and give the list a read capability
+backed by the same repository. Copy the draft out of `Context` before creating the
+effect. A successful commit updates the repository even if the form has closed.
+The form's completion output can separately request dismissal.
 
-    func mapAction(_ action: Action) -> Parents.Actions {
-        switch action {
-        case .increment: (.increment, nil)
-        case .toggle: (nil, .toggle)
-        }
-    }
+For a snapshot stream, register each subscriber and seed it with the current
+committed value as one serialized operation. Deliver later snapshots in commit
+order. A newest-only buffer works for complete snapshots. Give the list subscription
+a cancellation ID, cancel it when its owning scope ends, and release the subscriber
+on termination. Test a reader joining before a write and one joining after it.
 
-    func mapState() -> State {
-        parents.withFeatures { counter, toggle in
-            State(count: counter.count, isEnabled: toggle.isEnabled)
-        }
-    }
+`Composed.mapAction` sees inputs sent to the composition. A parent's async result
+returns to that parent's `Feature`. Mapping a Save tap to both create and reload
+can start the reload before the commit. In v3.3.0, `FeatureBlueprint.Event` has no
+runtime delivery API. For a fetch-only list in one flow, let the parent request a
+reload from the create form's success output.
 
-    func updateState(context: borrowing Context<State>) {
-        parents.withFeatures { counter, toggle in
-            context.count = counter.count
-            context.isEnabled = toggle.isEnabled
-        }
-    }
-}
-```
-
-Create the parent pack with features in the same order as its parameter pack and
-include the composition type in its identity:
-
-```swift
-let parents = ParentFeatures(
-    features: counter, toggle,
-    composedBy: DashboardComposition.self
-)
-
-let dashboard = container.composedFeature(
-    composed: DashboardComposition(parents: parents)
-)
-```
-
-Each optional element returned from `mapAction` corresponds to one parent; `nil`
-means no action for that parent. State projection updates are observation-driven and
-asynchronous, so do not assume a parent action refreshes the composition inline.
-
-## Share or broadcast selectively
-
-Use `Shared(feature:keypath:)` for an observable projection of one parent value. Use
-`Broadcaster` for looser typed application-wide events. Prefer composition when the
-features have an explicit coordinating relationship.
-
-Every broadcaster subscription creates an independent `AsyncStream`. Subscriptions
-registered under the same feature ID share the union of registered message kinds.
-Dropping a stream removes its continuation; `finish()` terminates all streams.
+`Broadcaster` delivers to active subscribers and has no replay. When an event
+triggers a refetch, register the stream before the initial fetch so it buffers
+invalidations that arrive while the fetch is in progress. Each subscription
+creates an independent stream. Kinds registered under the same feature ID are
+unioned, and every stream under that ID receives matching messages. Repeated
+registration can trigger duplicate refreshes. Keep one listener per logical list.
+Calling `finish()` terminates all streams on that broadcaster.

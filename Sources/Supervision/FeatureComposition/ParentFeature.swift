@@ -14,6 +14,36 @@ public protocol ParentFeaturesProtocol: Sendable {
     func send(_ actions: Actions)
 }
 
+@MainActor
+private protocol LiveParentInstances {
+    var instanceIDs: [ObjectIdentifier] { get }
+}
+
+private struct CompositionCacheKey: Hashable {
+    enum Parents: Hashable {
+        case instances([ObjectIdentifier])
+        case custom(ReferenceIdentifier)
+    }
+
+    let composition: ObjectIdentifier
+    let parents: Parents
+}
+
+extension Composed {
+    func makeContainerCacheID() -> ReferenceIdentifier {
+        let parentKey: CompositionCacheKey.Parents
+        if let liveParents = parents as? any LiveParentInstances {
+            parentKey = .instances(liveParents.instanceIDs)
+        } else {
+            parentKey = .custom(parents.id)
+        }
+        return ReferenceIdentifier(id: CompositionCacheKey(
+            composition: ObjectIdentifier(Self.self),
+            parents: parentKey
+        ))
+    }
+}
+
 public struct ParentFeatures<each Blueprint: FeatureBlueprint>: ParentFeaturesProtocol, Sendable {
     public typealias Actions = (repeat ((each Blueprint).Action?))
 
@@ -22,9 +52,8 @@ public struct ParentFeatures<each Blueprint: FeatureBlueprint>: ParentFeaturesPr
 
     /// Groups live parent features for a specific composition type.
     ///
-    /// The composition type participates in this parent pack's identity so that
-    /// distinct compositions using the same features do not collide in a
-    /// ``FeatureContainer``.
+    /// The supplied composition type participates in the public parent pack ID.
+    /// Containers cache compositions by their actual type and ordered live parents.
     ///
     /// - Parameters:
     ///   - features: The parent features, ordered to match the blueprint pack.
@@ -62,5 +91,15 @@ public struct ParentFeatures<each Blueprint: FeatureBlueprint>: ParentFeaturesPr
     ) {
         guard let action else { return }
         feature.send(action)
+    }
+}
+
+extension ParentFeatures: LiveParentInstances {
+    fileprivate var instanceIDs: [ObjectIdentifier] {
+        var ids: [ObjectIdentifier] = []
+        for feature in repeat each features {
+            ids.append(ObjectIdentifier(feature))
+        }
+        return ids
     }
 }

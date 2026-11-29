@@ -16,22 +16,27 @@ Before writing code:
 
 1. Inspect `Package.swift`, `Package.resolved`, existing `import Supervision` sites,
    and nearby features and tests.
-2. Determine the resolved Supervision version. These references describe v3.3.0.
+2. Determine the resolved Supervision version. These references use v3.3.0 as
+   their baseline. The composition reference also covers subsequent checkout changes.
 3. Prefer checked-out package source and compiler-visible interfaces over these
    references when the resolved version differs.
 4. If source for a different version is unavailable, consult matching release
    documentation or explain the version uncertainty instead of guessing an API.
 
-The v3.3.0 baseline requires Swift 6.2 and Apple platform version 26 or later.
-Confirm compatibility before adding Supervision to a project that targets older
-toolchains or platforms.
+The v3.3.0 manifest declares Swift tools 6.2. The checkout containing
+`Composed.apply(_:to:)` declares Swift tools 6.4. Both target Apple platform
+version 26 or later. Check the resolved manifest when choosing a toolchain.
 
 ## Load only the relevant guidance
 
 - Read [feature-modeling.md](references/feature-modeling.md) when defining or
   changing state, actions, dependencies, `Context` mutations, or `Work` effects.
+- Read [composition.md](references/composition.md) to build or review a projection
+  over live features, route actions to parents, or test composed state and identity.
 - Read [app-integration.md](references/app-integration.md) for feature ownership,
-  containers, SwiftUI, previews, composition, shared values, or broadcasting.
+  containers, SwiftUI, previews, or keeping sibling features in sync.
+- Read [navigation.md](references/navigation.md) when features request navigation,
+  a scene owns a stack, or sheet destinations span several flows.
 - Read [testing.md](references/testing.md) when adding or updating feature tests.
 
 Read more than one reference when the request crosses those concerns.

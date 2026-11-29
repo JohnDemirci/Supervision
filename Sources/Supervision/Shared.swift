@@ -30,7 +30,7 @@ public final class Shared<Blueprint: FeatureBlueprint, Value>: Observable {
 
     private func observe() {
         withObservationTracking {
-            let _ = feature._state[keyPath: keypath]
+            let _ = feature.state[keyPath: keypath]
         } onChange: { [weak self] in
             guard let self else { return }
             Task { @MainActor in

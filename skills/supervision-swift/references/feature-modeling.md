@@ -45,8 +45,8 @@ struct CounterFeature: FeatureBlueprint {
 synthesized initializer. If the blueprint stores values, supply an initializer that
 satisfies the protocol without turning runtime services into blueprint state.
 
-Use the `featureID` when work, messages, or diagnostics must be correlated with this
-specific live feature. Do not invent a second identity for the same purpose.
+Use `featureID` to correlate work, messages, and diagnostics with the feature's
+logical identity. Independently constructed live instances can share this ID.
 
 ## Mutate through Context
 
@@ -143,7 +143,8 @@ Cancellation behavior is deliberate:
 
 - `cancelInFlight: true`: cancel the existing operation and start the new one.
 - `cancelInFlight: false`: keep the existing operation and discard the new one.
-- `.cancel(id)`: cancel identified work immediately.
+- A standalone `.cancel(id)` asks the worker to cancel the identified task
+  without waiting behind previously queued work. Cancellation is cooperative.
 
 ## Model subscriptions
 
@@ -163,5 +164,5 @@ case .stopObserving:
     return .cancel(CancellationID.counts)
 ```
 
-Subscriptions are fire-and-forget and do not block later action processing. Feature
-deinitialization finishes its processing stream and cancels outstanding work.
+Subscriptions run independently of later work. Send the stop action when the
+owning flow ends so the producer can release the subscription.

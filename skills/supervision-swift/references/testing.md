@@ -24,6 +24,10 @@ func incrementUpdatesCount() throws {
 The closure passed to `send` observes state after the synchronous `process` call.
 Always assert the returned work shape as well as the state transition.
 
+For a composition, resolve a live `ComposedFeature` with controlled parents.
+Use a property observation to verify delivery and a routed action to verify which
+cached parent receives it. See [the composition testing guidance](composition.md).
+
 ## Feed one-shot results
 
 Assert `.run`, then supply the result that the dependency would have produced:

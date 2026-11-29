@@ -38,10 +38,44 @@ public protocol Composed: Sendable {
     /// - Returns: The state derived from the current parent feature states.
     func mapState() -> State
 
-    /// Updates the composed state after an observed parent value changes.
+    /// Applies an already mapped value. Override to copy selected fields into
+    /// the existing state while preserving their observation granularity.
+    func apply(_ projection: State, to context: borrowing Context<State>)
+
+    /// Updates the projection during initialization and after observed inputs change.
+    /// The default passes the mapped value to `apply(_:to:)`. Existing overrides
+    /// control the update themselves. Reads made during the update are tracked.
     ///
     /// - Parameter context: A borrowed context providing access to the state being updated.
     func updateState(context: borrowing Context<State>)
+}
+
+public extension Composed {
+    func apply(_ projection: State, to context: borrowing Context<State>) {
+        context.state = projection
+    }
+
+    func updateState(context: borrowing Context<State>) {
+        apply(context.projectionPointer?.pointee ?? mapState(), to: context)
+    }
+}
+
+private extension Composed {
+    func applyProjection(
+        _ projection: State,
+        to state: inout State,
+        observation: StateObservation? = nil
+    ) {
+        withUnsafePointer(to: projection) { mapped in
+            withUnsafeMutablePointer(to: &state) { pointer in
+                updateState(context: Context(
+                    statePointer: pointer,
+                    observation: observation,
+                    projectionPointer: mapped
+                ))
+            }
+        }
+    }
 }
 
 @MainActor
@@ -52,11 +86,21 @@ public final class ComposedFeature<C: Composed>: Observable {
 
     public let composed: C
 
+    // The live container holds both keys and values weakly.
+    private let containerCacheID: ReferenceIdentifier?
+
     @usableFromInline
     internal var _state: State
 
-    private let actionMapper: ((Action) -> C.Parents.Actions?)?
-    private let isPreview: Bool
+    @usableFromInline
+    internal let stateObservation = StateObservation()
+
+    private let actionMapper: ((Action) -> C.Parents.Actions)?
+
+    @MainActor
+    private final class InitialObservation {
+        weak var owner: ComposedFeature?
+    }
 
     #if DEBUG
     /// Creates a preview composition and optionally overrides how its actions
@@ -70,65 +114,57 @@ public final class ComposedFeature<C: Composed>: Observable {
             actionMapper: actionMapper
         )
     }
-
-    private init(
-        composed: C,
-        actionMapper: ((Action) -> C.Parents.Actions?)? = nil
-    ) {
-        self.composed = composed
-        self._state = composed.mapState()
-        self.actionMapper = actionMapper
-        self.isPreview = true
-        observe()
-    }
     #endif
 
-    init(composed: C) {
+    init(
+        composed: C,
+        containerCacheID: ReferenceIdentifier? = nil,
+        actionMapper: ((Action) -> C.Parents.Actions)? = nil
+    ) {
         self.composed = composed
-        self._state = composed.mapState()
-        self.isPreview = false
-        self.actionMapper = nil
-        observe()
+        self.containerCacheID = containerCacheID
+        self.actionMapper = actionMapper
+
+        // Install tracking on the very first projection, before self is initialized.
+        let initialObservation = InitialObservation()
+        self._state = withObservationTracking {
+            let projection = composed.mapState()
+            var state = projection
+            composed.applyProjection(projection, to: &state)
+            return state
+        } onChange: {
+            Task { @MainActor in initialObservation.owner?.refresh() }
+        }
+        initialObservation.owner = self
     }
 
     @inlinable
     @inline(__always)
     public var state: State {
-        _read { yield _state }
+        _read {
+            stateObservation.access()
+            yield _state
+        }
     }
 
     @inlinable
     @inline(__always)
     public subscript<Value>(dynamicMember keyPath: KeyPath<State, Value>) -> Value {
-        _read { yield _state[keyPath: keyPath] }
+        _read { yield state[keyPath: keyPath] }
     }
 
     public func send(_ action: Action) {
-        if isPreview {
-            if let actions = actionMapper?(action) {
-                composed.parents.send(actions)
-                return
-            }
-        }
-
-        composed.parents.send(composed.mapAction(action))
+        composed.parents.send(actionMapper?(action) ?? composed.mapAction(action))
     }
 }
 
 private extension ComposedFeature {
-    func observe() {
+    func refresh() {
         withObservationTracking {
-            _ = composed.mapState()
+            let projection = composed.mapState()
+            composed.applyProjection(projection, to: &_state, observation: stateObservation)
         } onChange: { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                withUnsafeMutablePointer(to: &_state) { pointer in
-                    composed.updateState(
-                        context: Context(statePointer: pointer)
-                    )
-                }
-                observe()
-            }
+            Task { @MainActor [weak self] in self?.refresh() }
         }
     }
 }

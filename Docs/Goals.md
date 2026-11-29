@@ -370,11 +370,18 @@ Build a derived feature from existing live features without introducing a separa
 
 **Implemented in code**
 
-- `ParentFeatures` groups any number of live features using parameter packs and
-  includes the composition type in its identity.
+- `ParentFeatures` groups an ordered set of live features using parameter packs.
+  The container keys a composition by its concrete type and those ordered instances.
+  A custom `ParentFeaturesProtocol` supplies its own parent identity through `id`.
+  Resolving the same live entry returns its original configuration.
 - `Composed` defines how a derived feature maps actions and derives state.
 - `ComposedFeature` owns the derived state and fans actions out to the underlying parent features.
-- `updateState(context:)` lets composed state be recomputed in place.
+- The runtime evaluates `mapState()` once at setup and once per refresh. The
+  default installs the complete mapped value and notifies readers of the
+  replacement. Override `apply(_:to:)` to copy individual fields in place
+  from that same mapped value, as in the example below.
+- Observable parent reads in either hook establish the dependencies for the next
+  refresh. Both hooks run during setup and on later main-actor refreshes.
 
 **Example**
 
@@ -419,11 +426,9 @@ struct DashboardComposition: Composed {
         }
     }
 
-    func updateState(context: borrowing Context<State>) {
-        parents.withFeatures { counter, toggle in
-            context.count = counter.count
-            context.isEnabled = toggle.isEnabled
-        }
+    func apply(_ projection: State, to context: borrowing Context<State>) {
+        context.count = projection.count
+        context.isEnabled = projection.isEnabled
     }
 }
 ```

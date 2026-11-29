@@ -525,12 +525,11 @@ let preview = ComposedFeature<DashboardComposition>.preview(
 `ComposedFeature` presents state and actions derived from existing parent features.
 The parent features remain the sources of truth.
 
-A reusable composition conforms to `Composed` and defines:
+A reusable composition conforms to `Composed` and defines three pieces.
 
-- `Parents`, usually a `ParentFeatures` pack,
-- `mapAction`, which routes a local action to zero or more parent actions,
-- `mapState`, which creates the initial projected state, and
-- `updateState`, which refreshes that projection when an observed parent value changes.
+- `Parents` identifies the live features. Most compositions use a `ParentFeatures` pack.
+- `mapAction` routes a local action to zero or more parents.
+- `mapState` builds the projected state at initialization and on each refresh.
 
 The following composition combines the `CounterFeature` from the quick start with a
 second feature:
@@ -600,13 +599,6 @@ struct DashboardComposition: Composed {
             )
         }
     }
-
-    func updateState(context: borrowing Context<State>) {
-        parents.withFeatures { counter, toggle in
-            context.count = counter.count
-            context.isEnabled = toggle.isEnabled
-        }
-    }
 }
 ```
 
@@ -638,19 +630,28 @@ let dashboard = container.composedFeature(
 dashboard.send(.synchronize)
 ```
 
-The composition type participates in the parent pack's identity. This keeps two
-different composition types that use the same parent features from colliding in a
-`FeatureContainer`.
+The container reuses a live dashboard when its concrete composition type and its
+ordered parent **instances** match. Two counter instances with the same feature ID
+can back separate dashboards. Repeated requests with the same instances and type
+return the first wrapper, including its original configuration. A custom
+`ParentFeaturesProtocol` supplies its own identity through `id`. Hold the dashboard
+strongly for as long as you need it because the live container caches weakly.
 
 Each optional action in `Parents.Actions` corresponds to one parent feature. Returning
 `nil` leaves that parent unchanged. In the example, `increment` targets only the
 counter, `toggle` targets only the toggle, and `synchronize` dispatches to both.
 
-The composition observes the values read by `mapState`. When either parent changes,
-`updateState` refreshes the dashboard projection, including when an action is sent
-directly to a parent. Observation propagation is asynchronous, so consumers should
-react to the composed feature through Swift Observation rather than assume the
-projection changes inline with the parent action.
+The runtime calls `mapState` once at initialization and once per observed refresh.
+The default `updateState` installs that mapped value as a whole. A change to
+either source property can therefore invalidate a reader of the dashboard state.
+For field-level notifications, implement `apply(_:to:)` and assign individual fields from the supplied
+projection. Existing `updateState(context:)` overrides continue to control the
+update. They now run at initialization as well as on refresh so their observable
+reads also establish which changes trigger the next refresh.
+
+Each parent processes its mapped action synchronously and schedules any returned
+work. The projection refreshes in a later main-actor task and can combine several
+changes into one update.
 
 ```swift
 counter.send(.increment)

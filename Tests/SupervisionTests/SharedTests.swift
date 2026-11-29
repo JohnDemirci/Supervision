@@ -33,6 +33,26 @@ private struct CussFeature: FeatureBlueprint {
 @MainActor
 struct SharedTests {
     @Test
+    func restoringASnapshotThroughABindingNotifiesSharedObservers() async {
+        let counter = Feature<CounterFeature>(state: .init())
+        let initialState = counter.state
+        counter.send(.increment)
+        let shared = Shared(feature: counter, keypath: \.counter)
+
+        await confirmation { changed in
+            _ = withObservationTracking {
+                shared.value
+            } onChange: {
+                changed()
+            }
+
+            counter.directBinding(\.self).wrappedValue = initialState
+        }
+
+        #expect(shared.value == 0)
+    }
+
+    @Test
     func `shated property projects the value`() async throws {
         let counterFeature = Feature<CounterFeature>.init(
             state: CounterFeature.State(),

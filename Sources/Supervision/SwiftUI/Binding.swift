@@ -17,7 +17,7 @@ extension ComposedFeature {
     ) -> Binding<Value> {
         Binding(
             get: {
-                self._state[keyPath: keyPath]
+                self.state[keyPath: keyPath]
             },
             set: { newValue, transaction in
                 // Determine which animation to use
@@ -185,7 +185,7 @@ extension Feature {
     ) -> Binding<Value> {
         Binding(
             get: {
-                self._state[keyPath: keyPath]
+                self.state[keyPath: keyPath]
             },
             set: { newValue, transaction in
                 // Determine which animation to use
@@ -404,7 +404,7 @@ extension Feature {
     ) -> Binding<Value> {
         Binding(
             get: {
-                self._state[keyPath: keyPath]
+                self.state[keyPath: keyPath]
             },
             set: { newValue, transaction in
                 // Determine which animation to use
@@ -414,11 +414,11 @@ extension Feature {
                 if let animation = effectiveAnimation {
                     // Apply animation when mutating state
                     withAnimation(animation) {
-                        self.applyDirectMutation(keyPath: keyPath, value: newValue)
+                        self.setDirectValue(keyPath: keyPath, value: newValue)
                     }
                 } else {
                     // No animation - immediate update
-                    self.applyDirectMutation(keyPath: keyPath, value: newValue)
+                    self.setDirectValue(keyPath: keyPath, value: newValue)
                 }
             }
         )
@@ -440,7 +440,7 @@ extension Feature {
     ) -> Binding<Value> {
         Binding(
             get: {
-                self._state[keyPath: keyPath]
+                self.state[keyPath: keyPath]
             },
             set: { newValue, transaction in
                 let effectiveAnimation = transaction.animation ?? animation
